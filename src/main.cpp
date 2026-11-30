@@ -356,7 +356,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
         }
         return 0;
     }
-    bool startHidden = wcsstr(cmdLine, L"--tray") != nullptr;
+    // It always opens with its window up, even from the Run key's older
+    // "--tray": with the taskbar hidden, a window starting in the tray
+    // has no way up but a relaunch.
+    (void)cmdLine;
 
     ImGui_ImplWin32_EnableDpiAwareness();
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -404,10 +407,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
     app->SetScale(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd));
     applyTheme();
     addTrayIcon();
-    if (!startHidden) {
-        ShowWindow(hwnd, SW_SHOWDEFAULT);
-        UpdateWindow(hwnd);
-    }
+    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    UpdateWindow(hwnd);
 
     // Draw only when something happens: input, data from the server, or
     // once a second so "updated 3m ago" stays current; more often while the

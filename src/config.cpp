@@ -277,7 +277,7 @@ void SetStartWithWindows(bool on) {
     if (on) {
         wchar_t exe[MAX_PATH];
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::wstring cmd = L"\"" + std::wstring(exe) + L"\" --tray";
+        std::wstring cmd = L"\"" + std::wstring(exe) + L"\"";
         RegSetValueExW(key, kRunValue, 0, REG_SZ, (const BYTE*)cmd.c_str(), DWORD((cmd.size() + 1) * sizeof(wchar_t)));
     } else {
         RegDeleteValueW(key, kRunValue);

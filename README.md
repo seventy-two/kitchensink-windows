@@ -152,7 +152,7 @@ result is a single `kitchensink.exe` with nothing to install.
 - A clock beside the title bar's buttons: the date, then the time
   (24-hour), both muted, e.g. "Sat 21 Nov 18:49".
 - Closing the window keeps it running in the tray; **Quit** is in the tray
-  icon's menu. It can start with Windows (minimised to the tray).
+  icon's menu. It can start with Windows (with its window open).
 - An eye button in the title bar, there when a monitor sends private
   figures (a portfolio's value and gains), hides or shows them at a click:
   their blocks and summary chips go, and it's remembered.
