@@ -383,6 +383,7 @@ Event ParseEvent(const json& j) {
     if (auto it = j.find("quiet"); it != j.end() && it->is_boolean()) e.quiet = it->get<bool>();
     if (std::string x = str(j, "expires"); !x.empty()) e.expires = ParseTime(x);
     if (std::string x = str(j, "until"); !x.empty()) e.until = ParseTime(x);
+    if (std::string x = str(j, "updated"); !x.empty()) e.updated = ParseTime(x);
     return e;
 }
 

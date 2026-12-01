@@ -1104,6 +1104,9 @@ static void testStaleEvents() {
     Event rain = ParseEvent(nlohmann::json::parse(
         R"({"id": 2, "title": "Rain", "time": "2026-10-14T10:00:00Z", "until": "2026-10-14T11:00:00Z"})"));
     CHECK_EQ(rain.until - rain.time, int64_t(3600));
+    CHECK_EQ(rain.updated, int64_t(0));
+    CHECK_EQ(ParseEvent(nlohmann::json::parse(R"({"id": 3, "updated": "2026-10-14T10:30:00Z"})")).updated,
+             ParseTime("2026-10-14T10:30:00Z"));
     CHECK(m.AddEvent(kept));
     CHECK(m.AddEvent(rain));
     CHECK_EQ(m.Events().size(), size_t(2));  // in Recent, not temporary

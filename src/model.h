@@ -255,6 +255,10 @@ struct Event {
     // until, if set (Unix seconds), is when the event stops being relevant:
     // it's in Recent as usual until then, then dropped.
     int64_t until = 0;
+    // updated, if set (Unix seconds), is when the server last changed the
+    // event, e.g. a price move's latest figures or its coming back into
+    // Recent. Changes never notify: only an event's first sending does.
+    int64_t updated = 0;
 };
 
 Snapshot ParseSnapshot(const nlohmann::json& j);

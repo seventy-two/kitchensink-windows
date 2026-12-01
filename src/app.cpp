@@ -504,7 +504,9 @@ void App::Pump() {
             // History from before the app started has already been seen
             // (or missed for good); events missed while offline are new.
             if (!m.history && (!e.quiet || e.expires > 0)) wakeUntil_ = now() + 2 * 60;  // OLED care: show it
-            if (!m.history && !e.quiet && config_.notify && e.priority >= config_.minPriority)
+            // A change to an earlier event (a move back past its level, say)
+            // isn't news, even if Recent had dropped the event meanwhile.
+            if (!m.history && !e.quiet && e.updated == 0 && config_.notify && e.priority >= config_.minPriority)
                 pending_.push_back(std::move(e));
             break;
         }
