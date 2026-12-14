@@ -343,6 +343,18 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcW(h, msg, wParam, lParam);
 }
 
+// bringToFront puts w in front even when Windows' foreground lock would
+// refuse (another app has had input lately): joining the foreground
+// window's input queue for a moment lets SetForegroundWindow through.
+void bringToFront(HWND w) {
+    HWND fg = GetForegroundWindow();
+    DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
+    bool attached = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+    BringWindowToTop(w);
+    SetForegroundWindow(w);
+    if (attached) AttachThreadInput(me, fgThread, FALSE);
+}
+
 }  // namespace
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
@@ -352,7 +364,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
         if (HWND other = FindWindowW(kClassName, nullptr)) {
             ShowWindow(other, SW_SHOW);
             ShowWindow(other, SW_RESTORE);
-            SetForegroundWindow(other);
+            bringToFront(other);
         }
         return 0;
     }
@@ -407,7 +419,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
     app->SetScale(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd));
     applyTheme();
     addTrayIcon();
-    ShowWindow(hwnd, SW_SHOWDEFAULT);
+    // Up and in front, whatever the launcher asked for: the first
+    // ShowWindow takes the launcher's show state (Hidden, Minimized), so a
+    // second one makes sure.
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    ShowWindow(hwnd, SW_SHOWNORMAL);
+    bringToFront(hwnd);
     UpdateWindow(hwnd);
 
     // Draw only when something happens: input, data from the server, or
