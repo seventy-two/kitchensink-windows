@@ -2771,9 +2771,9 @@ void App::checklistButtons(const std::string& monitor, const Block& b) {
     float x = start.x, y = start.y;
     // Switches whose names differ only by a number at the end (Hallway 1,
     // Hallway 2) are one joined button, the first half named in full, the
-    // rest only by number; a little more room between groups. A switch
-    // named just "Hallway" right before them (the server's row for the
-    // whole room) heads the group.
+    // rest just a bulb (the full name in the tooltip); a little more room
+    // between groups. A switch named just "Hallway" right before them (the
+    // server's row for the whole room) heads the group.
     const size_t n = b.items.size();
     std::vector<bool> joined(n, false);
     std::vector<std::string> labels(n);
@@ -2785,19 +2785,19 @@ void App::checklistButtons(const std::string& monitor, const Block& b) {
         std::string group = b.switches ? SwitchGroup(title) : "";
         joined[i] = i > 0 && !group.empty() &&
                     (group == SwitchGroup(b.items[i - 1].title) || group == b.items[i - 1].title);
-        labels[i] = joined[i] ? title.substr(group.size() + 1) : title;
-        widths[i] = ImGui::CalcTextSize(labels[i].c_str()).x + 2 * padX + (b.switches ? bulbW + padX / 2 : 0);
+        labels[i] = joined[i] ? "" : title;
+        widths[i] = joined[i] ? bulbW + 2 * padX
+                              : ImGui::CalcTextSize(labels[i].c_str()).x + 2 * padX + (b.switches ? bulbW + padX / 2 : 0);
     }
     // Stacked (the side column's card): each group a line of its own, the
-    // full width, shared equally by its halves.
+    // full width: its bulbs pinned to the right, the first taking the rest.
     bool stack = stackSwitches_ && b.switches;
     if (stack) {
         for (size_t i = 0; i < n; i++) {
             if (joined[i]) continue;
-            size_t k = 1;
-            while (i + k < n && joined[i + k]) k++;
-            float each = std::floor((right - start.x - seam * float(k - 1)) / float(k));
-            for (size_t j = i; j < i + k; j++) widths[j] = each;
+            float rest = 0;
+            for (size_t j = i + 1; j < n && joined[j]; j++) rest += seam + widths[j];
+            widths[i] = right - start.x - rest;
         }
     }
     for (size_t i = 0; i < n; i++) {
@@ -2854,6 +2854,7 @@ void App::checklistButtons(const std::string& monitor, const Block& b) {
         float tx = x + padX;
         if (b.switches) {
             ImVec4 lit = hasColour ? ImVec4(rgb[0], rgb[1], rgb[2], 1) : ImVec4(1.0f, 0.84f, 0.55f, 1);
+            if (labels[i].empty()) tx = std::round(x + (w - bulbW) / 2);  // a bulb alone, centred
             dl->AddText(ImVec2(tx, std::round(y + (h - ImGui::GetTextLineHeight()) / 2)), u32(on ? lit : fade(p.muted, 0.6f)),
                         icon::Lightbulb);
             tx += bulbW + padX / 2;
