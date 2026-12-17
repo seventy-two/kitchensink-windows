@@ -28,6 +28,7 @@
 #include "openwindows.h"
 #include "platform.h"
 #include "sky.h"
+#include "startapps.h"
 #include "sysinfo.h"
 #include "taskbar.h"
 #include "theme.h"
@@ -104,6 +105,16 @@ public:
     // PostRender finishes the frame's draw data before it's drawn: the
     // retro theme's text shadows.
     void PostRender(ImDrawData* data) const;
+
+    // The launcher, Start's stand-in (launcherui.cpp), drawn in its own
+    // window with its own ImGui context. WantsWinKey says whether the
+    // Windows key should open it (Settings). LauncherOpened starts a new
+    // search; LauncherFrame draws it into the current context's whole
+    // display and returns false once it should close (an app was opened,
+    // or Esc).
+    bool WantsWinKey() const { return config_.launcherWinKey; }
+    void LauncherOpened();
+    bool LauncherFrame();
 
 private:
     // theme is the theme in use: retro if chosen, else true black for OLED
@@ -287,6 +298,40 @@ private:
     HiddenApp mango_{L"mango", L"-docked"};  // Mango (Spotify), docked to the right, shown by the mango
     double mangoClicked_ = -1;
     bool mangoRaised_ = false;          // raised since the last click
+    // The launcher: Start's own apps, and all of them (with the apps
+    // menu's, the pins and the games) merged, rebuilt when a source
+    // changes; what each came from, by key; the search.
+    StartApps startApps_;
+    std::vector<LaunchItem> launchItems_;
+    std::map<std::string, LaunchApp> launchApps_;
+    std::map<std::string, PinnedApp> launchPins_;
+    std::map<std::string, Game> launchGames_;
+    unsigned launchGen_ = ~0u;
+    size_t launchSources_ = 0;
+    double launchBuilt_ = -1e9;
+    struct LauncherSearch {
+        char query[128] = {};
+        int selected = -1;     // in the favourites, then the rows; -1 for none
+        bool focus = true;     // put the cursor in the search box
+        bool scroll = false;   // bring the selection into view
+        int frames = 0;        // since it opened
+    } search_;
+    double useChecked_ = -1e9;  // when the window in front was last counted
+    std::set<std::string> usedToday_;
+    int usedDay_ = 0;
+    void buildLaunchItems();
+    const Texture* launchIcon(const LaunchItem& it);
+    uintptr_t launchWindow(const LaunchItem& it) const;
+    void launch(const LaunchItem& it, bool fresh, bool admin);
+    // noteLaunchUse counts, once a day, each app seen in front, for the
+    // launcher's most-used order; takeLaunchSeed takes in Windows' own
+    // counts the first time.
+    void noteLaunchUse();
+    void takeLaunchSeed();
+    void launcherRow(const LaunchItem& it, int index, float width, const std::vector<std::string>& favs);
+    void launcherTile(const LaunchItem& it, int index, int fav, float w, float h);
+    void launcherMenu(const LaunchItem& it, int fav);
+    void saveLauncher();
     Launcher launcher_;                 // the apps menu's apps, and the pins
     Games games_;                       // the games menu's games
     double playsChecked_ = -1e9;        // when notePlays last looked
@@ -373,6 +418,7 @@ private:
     bool notifyChoice_ = true;
     bool startChoice_ = false;
     bool hideTaskbarChoice_ = false;
+    bool winKeyChoice_ = true;
     OledCare oledChoice_;
     bool catChoice_ = false;
     char placeBuf_[64] = {};

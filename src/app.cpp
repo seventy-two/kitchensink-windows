@@ -318,6 +318,10 @@ App::App(NativeWindow hwnd, GpuDevice device, std::function<void()> wake,
     games_.SetWake(wake);
     games_.SetSources(config_.gameFolders, config_.gameShortcuts, config_.gameNames);
     games_.Scan();
+#ifdef _WIN32
+    startApps_.SetWake(wake);
+    startApps_.Scan();
+#endif
     windows_ = std::make_unique<OpenWindows>(hwnd, wake);
     tray_ = std::make_unique<Tray>(hwnd, wake);
     applyTaskbar();
@@ -516,6 +520,9 @@ void App::Pump() {
     if (client_->State() == ConnState::Connected) uploader_.Check(model_.Snapshots(), *client_);
     batteries();
     images_->Upload();
+#ifdef _WIN32
+    noteLaunchUse();
+#endif
     local_->Take(localPanels_);
     media_->Take(mediaPanel_);
 
@@ -4810,6 +4817,7 @@ void App::openSettings() {
     notifyChoice_ = config_.notify;
     startChoice_ = StartsWithWindows();
     hideTaskbarChoice_ = config_.hideTaskbar;
+    winKeyChoice_ = config_.launcherWinKey;
     oledChoice_ = config_.oled;
     catChoice_ = config_.cat;
     snprintf(placeBuf_, sizeof(placeBuf_), "%s", config_.place.c_str());
@@ -4951,6 +4959,22 @@ void App::settings() {
     ImGui::AlignTextToFramePadding();
     mutedText("open windows, pins and the tray are here instead");
     ImGui::PopFont();
+    ImGui::Checkbox("The Windows key opens the launcher", &winKeyChoice_);
+    ImGui::SameLine();
+    ImGui::PushFont(fonts_.caption);
+    ImGui::AlignTextToFramePadding();
+    mutedText("instead of Start, while kitchensink runs");
+    ImGui::PopFont();
+    if (!config_.launcherHidden.empty()) {
+        char label[64];
+        std::snprintf(label, sizeof label, "Show the %zu app%s hidden from the launcher", config_.launcherHidden.size(),
+                      config_.launcherHidden.size() == 1 ? "" : "s");
+        if (ImGui::SmallButton(label)) {
+            config_.launcherHidden.clear();
+            SaveConfig(config_);
+            launchBuilt_ = -1e9;
+        }
+    }
 #endif
     ImGui::Dummy(ImVec2(0, 4 * scale_));
     mutedText("Theme");
@@ -5030,6 +5054,7 @@ void App::settings() {
         c.layout = layoutChoice_ == 1 ? "ultra" : "";
         c.relevance = relevanceChoice_;
         c.hideTaskbar = hideTaskbarChoice_;
+        c.launcherWinKey = winKeyChoice_;
         c.minPriority = kPriorities[std::clamp(priorityChoice_, 0, 2)];
         bool reconnect = c.url != config_.url || c.token != config_.token;
         config_ = c;

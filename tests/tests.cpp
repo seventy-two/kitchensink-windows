@@ -7,6 +7,7 @@
 
 #include <cmath>
 
+#include "../src/appindex.h"
 #include "../src/cat.h"
 #include "../src/gamescan.h"
 #include "../src/grab.h"
@@ -18,6 +19,7 @@
 #include "../src/sky.h"
 #include "../src/sse.h"
 #include "../src/weather_icon.h"
+#include "../src/winkey.h"
 
 static int failures = 0;
 
@@ -1545,7 +1547,206 @@ static void testGames() {
     CHECK(!GameOwns(x, "c:\\program files\\windowsapps\\q\\q.exe", ""));
 }
 
+static void testWinKey() {
+    // A tap opens the launcher, its release held back behind the mask.
+    {
+        WinKeyTracker t;
+        KeyAction a = t.Key(vk::LWin, true);
+        CHECK(!a.swallow && !a.open);
+        a = t.Key(vk::LWin, true);  // auto-repeat
+        CHECK(!a.swallow && !a.open);
+        a = t.Key(vk::LWin, false);
+        CHECK(a.swallow && a.maskThenRelease && a.open);
+    }
+    // Win+E, Win+Shift+S and Win+D are left to Windows.
+    {
+        WinKeyTracker t;
+        t.Key(vk::LWin, true);
+        CHECK(!t.Key('E', true).swallow);
+        CHECK(!t.Key('E', false).swallow);
+        KeyAction a = t.Key(vk::LWin, false);
+        CHECK(!a.swallow && !a.open);
+        // The next tap opens again.
+        t.Key(vk::RWin, true);
+        CHECK(t.Key(vk::RWin, false).open);
+        t.Key(vk::LWin, true);
+        t.Key(vk::LShift, true);
+        t.Key('S', true);
+        t.Key('S', false);
+        t.Key(vk::LShift, false);
+        CHECK(!t.Key(vk::LWin, false).open);
+    }
+    // Both Win keys: only the last release counts, as a combo.
+    {
+        WinKeyTracker t;
+        t.Key(vk::LWin, true);
+        t.Key(vk::RWin, true);
+        CHECK(!t.Key(vk::RWin, false).open);
+        CHECK(!t.Key(vk::LWin, false).open);
+    }
+    // A release without its press (held when the hook started) is let be.
+    {
+        WinKeyTracker t;
+        CHECK(!t.Key(vk::LWin, false).swallow);
+    }
+    // Ctrl+Esc opens it, Esc's up is held back too; Ctrl+Shift+Esc is Task
+    // Manager's, and plain Esc is no one's business.
+    {
+        WinKeyTracker t;
+        CHECK(!t.Key(vk::Escape, true).swallow);
+        CHECK(!t.Key(vk::Escape, false).swallow);
+        t.Key(vk::LControl, true);
+        KeyAction a = t.Key(vk::Escape, true);
+        CHECK(a.swallow && a.open && !a.maskThenRelease);
+        a = t.Key(vk::Escape, true);  // repeat
+        CHECK(a.swallow && !a.open);
+        CHECK(t.Key(vk::Escape, false).swallow);
+        t.Key(vk::LShift, true);
+        CHECK(!t.Key(vk::Escape, true).swallow);
+        CHECK(!t.Key(vk::Escape, false).swallow);
+        t.Key(vk::LShift, false);
+        t.Key(vk::LControl, false);
+        CHECK(!t.Key(vk::Escape, true).open);
+    }
+}
+
+static LaunchItem item(const std::string& key, const std::string& name, LaunchKind kind, const std::string& exe = "",
+                       const std::string& family = "") {
+    LaunchItem it;
+    it.key = key;
+    it.name = name;
+    it.kind = kind;
+    it.exe = exe;
+    it.family = family;
+    return it;
+}
+
+static void testLaunchItems() {
+    CHECK(IsAppTarget("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App", ""));
+    CHECK(IsAppTarget("Microsoft.Office.WINWORD.EXE.15", "C:\\Program Files\\Microsoft Office\\WINWORD.EXE"));
+    CHECK(IsAppTarget("{6D809377-6AF0-444B-8957-A3773F02200E}\\Mozilla Firefox\\firefox.exe", ""));
+    CHECK(IsAppTarget("x", "C:\\Windows\\system32\\compmgmt.msc"));
+    CHECK(!IsAppTarget("https://www.example.com/", ""));
+    CHECK(!IsAppTarget("x", "steam://rungameid/570"));
+    CHECK(!IsAppTarget("{GUID}\\Foo\\readme.txt", ""));
+    CHECK(!IsAppTarget("x", "C:\\Program Files\\Foo\\manual.pdf"));
+    CHECK(!IsAppTarget("x", "C:\\Program Files\\Foo"));  // a folder
+    CHECK(!IsAppTarget("x", "C:\\Windows\\hh.exe"));     // the help viewer, for a manual
+    CHECK(IsJunkName("Python 3.10 Manuals (64-bit)"));
+    // A private app's Start entry goes with it, by the exe it shares.
+    {
+        LaunchItem cb = item("aumid:cbwatch", "cbwatch", LaunchKind::Shell, "c:\\p\\cbwatch\\cbwatch.exe");
+        cb.aliases = {"exe:c:\\p\\cbwatch\\cbwatch.exe"};
+        CHECK(MergeLaunchItems({cb}, {"exe:c:\\p\\cbwatch\\cbwatch.exe"}).empty());
+    }
+    CHECK(IsJunkName("Uninstall Foo"));
+    CHECK(IsJunkName("Foo Website"));
+    CHECK(IsJunkName("Read Me"));
+    CHECK(!IsJunkName("Firefox"));
+    CHECK(IsHostExe("c:\\windows\\system32\\mmc.exe"));
+    CHECK(!IsHostExe("c:\\program files\\mozilla firefox\\firefox.exe"));
+    CHECK_EQ(NormalName("Notepad++ (64-bit)"), std::string("notepad64bit"));
+
+    std::vector<LaunchItem> in;
+    in.push_back(item("aumid:308046B0AF4A39CB", "Firefox", LaunchKind::Shell, "c:\\program files\\mozilla firefox\\firefox.exe"));
+    in.push_back(item("aumid:Firefox Private", "Firefox Private Browsing", LaunchKind::Shell,
+                      "c:\\program files\\mozilla firefox\\firefox.exe"));
+    in.push_back(item("exe:c:\\program files\\mozilla firefox\\firefox.exe", "Firefox", LaunchKind::Pin,
+                      "c:\\program files\\mozilla firefox\\firefox.exe"));
+    in.push_back(item("aumid:a", "Computer Management", LaunchKind::Shell, "c:\\windows\\system32\\mmc.exe"));
+    in.push_back(item("aumid:b", "Event Viewer", LaunchKind::Shell, "c:\\windows\\system32\\mmc.exe"));
+    in.push_back(item("aumid:Fam_1!App", "Calculator", LaunchKind::Shell, "", "Fam_1"));
+    in.push_back(item("aumid:Fam_1!Other", "Calculator Extra", LaunchKind::Shell, "", "Fam_1"));
+    LaunchItem game = item("game:Hades", "Hades", LaunchKind::Game);
+    game.dir = "e:\\steam\\steamapps\\common\\hades";
+    in.push_back(game);
+    in.push_back(item("aumid:hades", "Hades Launcher", LaunchKind::Shell, "e:\\steam\\steamapps\\common\\hades\\x64\\hades.exe"));
+    in.push_back(item("aumid:disky", "disky", LaunchKind::Shell, "c:\\users\\me\\appdata\\local\\programs\\disky\\disky.exe"));
+    in.push_back(item("exe:c:\\users\\me\\appdata\\local\\programs\\disky\\disky.exe", "disky", LaunchKind::App,
+                      "c:\\users\\me\\appdata\\local\\programs\\disky\\disky.exe"));
+    in.push_back(item("aumid:hidden", "Hidden App", LaunchKind::Shell));
+    auto out = MergeLaunchItems(in, {"aumid:hidden"});
+    std::vector<std::string> names;
+    for (const auto& it : out) names.push_back(it.name);
+    std::vector<std::string> want = {"Calculator", "Calculator Extra", "Computer Management", "disky", "Event Viewer",
+                                     "Firefox", "Firefox Private Browsing", "Hades"};
+    CHECK(names == want);
+    for (const auto& it : out) {
+        if (it.name == "Firefox") {
+            CHECK(it.kind == LaunchKind::Pin);
+            CHECK(ItemNamed(it, "aumid:308046B0AF4A39CB"));
+            CHECK(!ItemNamed(it, "aumid:Firefox Private"));
+        }
+        if (it.name == "Hades") CHECK(ItemNamed(it, "aumid:hades"));
+        if (it.name == "disky") CHECK(it.kind == LaunchKind::App && ItemNamed(it, "aumid:disky"));
+    }
+    // Hidden by an alias hides the merged item.
+    out = MergeLaunchItems(in, {"aumid:308046B0AF4A39CB"});
+    for (const auto& it : out) CHECK(it.name != "Firefox");
+}
+
+static void testMatchScore() {
+    CHECK_EQ(MatchScore("Firefox", "firefox"), 100);
+    CHECK_EQ(MatchScore("Firefox", "fi"), 80);
+    CHECK_EQ(MatchScore("Visual Studio Code", "code"), 60);
+    CHECK_EQ(MatchScore("RuneLite", "lite"), 60);
+    CHECK_EQ(MatchScore("Visual Studio Code", "vsc"), 50);
+    CHECK_EQ(MatchScore("Notepad++", "pad"), 40);
+    CHECK_EQ(MatchScore("Thunderbird", "tbd"), 10);
+    CHECK_EQ(MatchScore("Thunderbird", "xyz"), 0);
+    CHECK_EQ(MatchScore("Thunderbird", "  thun "), 80);
+
+    std::vector<LaunchItem> items = {item("a", "File Explorer", LaunchKind::Shell), item("b", "Firefox", LaunchKind::Pin),
+                                     item("c", "Command Prompt", LaunchKind::Shell, "c:\\windows\\system32\\cmd.exe"),
+                                     item("d", "Fiddler", LaunchKind::Shell)};
+    std::vector<double> scores = {0.5, 3, 0, 0};
+    auto r = RankLaunchItems(items, scores, "fi");
+    CHECK(r.size() == 3 && r[0] == 1 && r[1] == 0 && r[2] == 3);
+    r = RankLaunchItems(items, scores, "cmd");
+    CHECK(r.size() == 1 && r[0] == 2);
+    r = RankLaunchItems(items, scores, "");
+    CHECK(r.size() == 4 && r[0] == 1 && r[1] == 0);
+}
+
+static void testUse() {
+    int64_t day = 86400, now = 2000000000;
+    UseMap uses;
+    AddUse(uses, "k", 1, now - 14 * day);
+    CHECK(std::fabs(Decayed(uses["k"], now) - 0.5) < 1e-9);
+    AddUse(uses, "k", 1, now);
+    CHECK(std::fabs(Decayed(uses["k"], now) - 1.5) < 1e-9);
+    LaunchItem it = item("k", "K", LaunchKind::Shell);
+    it.aliases = {"alias"};
+    AddUse(uses, "alias", 2, now);
+    CHECK(std::fabs(UseScore(uses, it, now) - 3.5) < 1e-9);
+    std::vector<int> plays = {int(now / day)};
+    CHECK(UseScore(uses, it, now, &plays) > 4.4);
+    AddUse(uses, "old", 1, now - 400 * day);
+    PruneUses(uses, now);
+    CHECK(uses.count("old") == 0 && uses.count("k") == 1);
+
+    CHECK_EQ(Rot13("{1NP14R77-02R7-4R5Q-O744-2RO1NR5198O7}\\abgrcnq.rkr"),
+             std::string("{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\notepad.exe"));
+    std::string data(72, '\0');
+    data[4] = 7;  // run 7 times
+    // 2026-12-17 00:00 UTC as a FILETIME: (1797465600 + 11644473600) * 1e7
+    uint64_t ft = (uint64_t(1797465600) + 11644473600ULL) * 10000000ULL;
+    for (int i = 0; i < 8; i++) data[60 + i] = char((ft >> (8 * i)) & 0xFF);
+    int count = 0;
+    int64_t last = 0;
+    CHECK(UserAssistRun(data, &count, &last));
+    CHECK_EQ(count, 7);
+    CHECK_EQ(last, int64_t(1797465600));
+    CHECK(!UserAssistRun(std::string(16, '\0'), &count, &last));
+    CHECK(std::fabs(SeedScore(7, last, last) - 3) < 1e-9);
+    CHECK(SeedScore(0, last, last) == 0);
+}
+
 int main() {
+    testWinKey();
+    testLaunchItems();
+    testMatchScore();
+    testUse();
     testNetRate();
     testShell();
     testGrab();

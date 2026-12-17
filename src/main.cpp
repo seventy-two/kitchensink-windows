@@ -14,14 +14,19 @@
 #include "imgui.h"
 #include "imgui_impl_dx11.h"
 #include "imgui_impl_win32.h"
+#include "imgui_internal.h"
 #include "resource.h"
+#include "winkeyhook.h"
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
+extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandlerEx(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam,
+                                                               ImGuiIO& io);
 
 namespace {
 
 constexpr UINT WM_APP_WAKE = WM_APP + 1;
 constexpr UINT WM_APP_TRAY = WM_APP + 2;
+constexpr UINT WM_APP_LAUNCHER = WM_APP + 3;  // from the Windows key's hook: open or close the launcher
 constexpr UINT kTrayID = 1;
 constexpr UINT kMenuOpen = 1, kMenuQuit = 2;
 const wchar_t* kClassName = L"kitchensink";
@@ -39,6 +44,21 @@ UINT quitMessage = 0;  // "kitchensink-quit": quits as the tray menu's Quit does
 std::unique_ptr<ks::App> app;
 bool quitting = false;
 int framesWanted = 2;
+
+// The launcher (Start's stand-in): a window of its own, with its own swap
+// chain on the same device and its own ImGui context sharing the
+// dashboard's fonts. Made hidden at start, so it opens at once.
+namespace launcher {
+const wchar_t* kClassName = L"kitchensink-launcher";
+HWND hwnd = nullptr;
+IDXGISwapChain* swapChain = nullptr;
+ID3D11RenderTargetView* target = nullptr;
+ImGuiContext* ctx = nullptr;
+UINT resizeW = 0, resizeH = 0;
+UINT openMessage = 0;  // "kitchensink-launcher": toggles it, for scripts
+UINT showMessage = 0;  // "kitchensink-launcher-peek": shows it without taking the front, for screenshots
+ks::WinKeyHook hook;
+}  // namespace launcher
 
 void createTarget() {
     ID3D11Texture2D* back = nullptr;
@@ -96,6 +116,13 @@ void renderFrame(bool present) {
     if (app->FontsDirty()) {
         app->ReloadFonts();
         ImGui_ImplDX11_InvalidateDeviceObjects();
+        if (launcher::ctx) {
+            // The atlas is shared: the launcher's copy of its texture goes too.
+            ImGuiContext* main = ImGui::GetCurrentContext();
+            ImGui::SetCurrentContext(launcher::ctx);
+            ImGui_ImplDX11_InvalidateDeviceObjects();
+            ImGui::SetCurrentContext(main);
+        }
     }
     ImGui_ImplDX11_NewFrame();
     ImGui_ImplWin32_NewFrame();
@@ -113,6 +140,203 @@ void renderFrame(bool present) {
     }
     rendering = false;
 }
+
+void bringToFront(HWND w);
+
+namespace launcher {
+
+void createTarget() {
+    ID3D11Texture2D* back = nullptr;
+    swapChain->GetBuffer(0, IID_PPV_ARGS(&back));
+    device->CreateRenderTargetView(back, nullptr, &target);
+    back->Release();
+}
+
+void releaseTarget() {
+    if (target) target->Release();
+    target = nullptr;
+}
+
+bool visible() { return hwnd && IsWindowVisible(hwnd); }
+
+void hide() {
+    if (hwnd) ShowWindow(hwnd, SW_HIDE);
+}
+
+// place sizes it for the display under the pointer: centred, a third of
+// the way down.
+void place() {
+    POINT pt;
+    GetCursorPos(&pt);
+    MONITORINFO mi{sizeof(mi)};
+    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mi);
+    const RECT& r = mi.rcWork;
+    float scale = ImGui_ImplWin32_GetDpiScaleForHwnd(::hwnd);
+    int w = int(680 * scale), h = int(600 * scale);
+    h = std::min<int>(h, (r.bottom - r.top) - int(40 * scale));
+    int x = r.left + (r.right - r.left - w) / 2;
+    int y = r.top + std::max<int>(int(20 * scale), (r.bottom - r.top) / 4 - h / 6);
+    SetWindowPos(hwnd, HWND_TOPMOST, x, y, w, h, SWP_NOACTIVATE);
+}
+
+// show opens it for a new search; active takes the front so typing goes
+// to it (a peek for screenshots leaves the front where it is).
+void show(bool active) {
+    if (!hwnd || !app) return;
+    app->LauncherOpened();
+    // It hid on a key going down (Esc, Enter), so it never saw it come
+    // up: start clean, or that key would still be held.
+    ImGuiContext* main = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGui::GetIO().ClearEventsQueue();
+    ImGui::GetIO().ClearInputKeys();
+    ImGui::GetIO().ClearInputMouse();
+    ImGui::SetCurrentContext(main);
+    place();
+    if (active) {
+        ShowWindow(hwnd, SW_SHOW);
+        bringToFront(hwnd);
+        SetFocus(hwnd);
+    } else {
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+    }
+}
+
+void toggle() {
+    if (visible() && GetForegroundWindow() == hwnd) {
+        hide();
+    } else {
+        show(true);
+    }
+}
+
+// render draws one frame in the launcher's own context.
+void render() {
+    if (!visible() || !app) return;
+    ImGuiContext* main = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(ctx);
+    if (resizeW != 0) {
+        releaseTarget();
+        swapChain->ResizeBuffers(0, resizeW, resizeH, DXGI_FORMAT_UNKNOWN, 0);
+        resizeW = resizeH = 0;
+        createTarget();
+    }
+    // The dashboard's style and theme, as they are now; and the shared
+    // font texture, should the dashboard have made a new one.
+    ctx->Style = main->Style;
+    if (!ImGui::GetIO().Fonts->TexID) ImGui_ImplDX11_InvalidateDeviceObjects();
+    ImGui_ImplDX11_NewFrame();
+    ImGui_ImplWin32_NewFrame();
+    ImGui::NewFrame();
+    bool keep = app->LauncherFrame();
+    ImGui::Render();
+    const ImVec4& bg = ks::Colours().bg;
+    const float clear[4] = {bg.x, bg.y, bg.z, 1};
+    context->OMSetRenderTargets(1, &target, nullptr);
+    context->ClearRenderTargetView(target, clear);
+    ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
+    swapChain->Present(1, 0);
+    ImGui::SetCurrentContext(main);
+    if (!keep) hide();
+}
+
+LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (ctx && ImGui_ImplWin32_WndProcHandlerEx(h, msg, wParam, lParam, ctx->IO)) return true;
+    switch (msg) {
+    case WM_ACTIVATE:
+        // Gone as soon as anything else takes the front, as Start is.
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            hide();
+            return 0;
+        }
+        // Taking the front takes the keyboard too, for the search box.
+        SetFocus(h);
+        return 0;
+    case WM_SIZE:
+        if (wParam != SIZE_MINIMIZED) resizeW = LOWORD(lParam), resizeH = HIWORD(lParam);
+        return 0;
+    case WM_MOUSEACTIVATE: return MA_ACTIVATE;
+    case WM_CLOSE: hide(); return 0;
+    }
+    return DefWindowProcW(h, msg, wParam, lParam);
+}
+
+bool create(HINSTANCE instance, ImFontAtlas* fonts) {
+    WNDCLASSEXW wc{sizeof(wc)};
+    wc.style = CS_DROPSHADOW;
+    wc.lpfnWndProc = wndProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    wc.lpszClassName = kClassName;
+    RegisterClassExW(&wc);
+    // A tool window: no taskbar button and not in Alt+Tab.
+    hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, kClassName, L"kitchensink launcher", WS_POPUP, 0, 0, 640,
+                           560, nullptr, nullptr, instance, nullptr);
+    if (!hwnd) return false;
+    IDXGIDevice* dxgiDevice = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    IDXGIFactory* factory = nullptr;
+    bool ok = SUCCEEDED(device->QueryInterface(IID_PPV_ARGS(&dxgiDevice))) &&
+              SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && SUCCEEDED(adapter->GetParent(IID_PPV_ARGS(&factory)));
+    if (ok) {
+        DXGI_SWAP_CHAIN_DESC sd{};
+        sd.BufferCount = 2;
+        sd.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        sd.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        sd.OutputWindow = hwnd;
+        sd.SampleDesc.Count = 1;
+        sd.Windowed = TRUE;
+        sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        ok = SUCCEEDED(factory->CreateSwapChain(device, &sd, &swapChain));
+        if (ok) factory->MakeWindowAssociation(hwnd, DXGI_MWA_NO_ALT_ENTER);
+    }
+    if (factory) factory->Release();
+    if (adapter) adapter->Release();
+    if (dxgiDevice) dxgiDevice->Release();
+    if (!ok) {
+        DestroyWindow(hwnd);
+        hwnd = nullptr;
+        return false;
+    }
+    createTarget();
+    ImGuiContext* main = ImGui::GetCurrentContext();
+    ctx = ImGui::CreateContext(fonts);
+    ImGui::SetCurrentContext(ctx);
+    ImGui::GetIO().IniFilename = nullptr;
+    ImGui_ImplWin32_Init(hwnd);
+    ImGui_ImplDX11_Init(device, context);
+    ImGui::SetCurrentContext(main);
+    openMessage = RegisterWindowMessageW(L"kitchensink-launcher");
+    showMessage = RegisterWindowMessageW(L"kitchensink-launcher-peek");
+    return true;
+}
+
+void destroy() {
+    hook.Stop();
+    if (!ctx) return;
+    ImGuiContext* main = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(ctx);
+    ImGui_ImplDX11_Shutdown();
+    ImGui_ImplWin32_Shutdown();
+    // The font atlas is the dashboard's: only the context goes.
+    ImGui::DestroyContext(ctx);
+    ImGui::SetCurrentContext(main);
+    ctx = nullptr;
+    releaseTarget();
+    if (swapChain) swapChain->Release();
+    swapChain = nullptr;
+    if (hwnd) DestroyWindow(hwnd);
+    hwnd = nullptr;
+}
+
+// syncHook keeps the Windows key's hook as Settings says.
+void syncHook() {
+    bool want = app && app->WantsWinKey() && hwnd;
+    if (want && !hook.Running()) hook.Start(::hwnd, WM_APP_LAUNCHER);
+    if (!want && hook.Running()) hook.Stop();
+}
+
+}  // namespace launcher
 
 void setDarkTitleBar(bool dark) {
     BOOL v = dark;
@@ -228,6 +452,14 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
     if (msg == quitMessage && quitMessage) {
         quitting = true;
         DestroyWindow(h);
+        return 0;
+    }
+    if ((msg == launcher::openMessage && launcher::openMessage) || msg == WM_APP_LAUNCHER) {
+        launcher::toggle();
+        return 0;
+    }
+    if (msg == launcher::showMessage && launcher::showMessage) {
+        launcher::show(false);
         return 0;
     }
     if (msg == shellHook && shellHook) {
@@ -419,6 +651,11 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
     app->SetScale(ImGui_ImplWin32_GetDpiScaleForHwnd(hwnd));
     applyTheme();
     addTrayIcon();
+    if (launcher::create(instance, io.Fonts)) {
+        ChangeWindowMessageFilterEx(hwnd, launcher::openMessage, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(hwnd, launcher::showMessage, MSGFLT_ALLOW, nullptr);
+    }
+    launcher::syncHook();
     // Up and in front, whatever the launcher asked for: the first
     // ShowWindow takes the launcher's show state (Hidden, Minimized), so a
     // second one makes sure.
@@ -433,7 +670,8 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
     bool running = true;
     while (running) {
         bool visible = IsWindowVisible(hwnd) && !IsIconic(hwnd);
-        DWORD timeout = !visible                               ? INFINITE
+        DWORD timeout = launcher::visible()                    ? 0
+                        : !visible                             ? INFINITE
                         : (framesWanted > 0 || app->Busy()) ? 0
                         : app->FrameInterval() > 0          ? app->FrameInterval()
                                                             : 1000;
@@ -454,12 +692,18 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
         }
         if (!running) break;
         app->Pump();
+        launcher::syncHook();
+        // While it's open the launcher draws every frame (Present waits for
+        // the display), as it's small and only up for a moment.
+        launcher::render();
         if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) continue;
 
-        renderFrame(true);
+        // Under the open launcher, only when something changed.
+        if (!launcher::visible() || framesWanted > 0 || app->Busy()) renderFrame(true);
         if (framesWanted > 0) framesWanted--;
     }
 
+    launcher::destroy();
     app.reset();
     ImGui_ImplDX11_Shutdown();
     ImGui_ImplWin32_Shutdown();

@@ -136,11 +136,14 @@ std::vector<std::wstring> packageDirs(const std::wstring& family) {
     return out;
 }
 
-// unplatedLogo finds the package's small unplated logo nearest size (the
-// smallest at or above it, else the largest), looking a few folders deep.
-std::wstring unplatedLogo(const std::wstring& dir, int size) {
+// packageLogo finds the package's best small logo for size: an unplated
+// one (drawn for a dark or light background, as the taskbar shows it)
+// nearest size, the smallest at or above it, else the largest; failing
+// that, a plain sized one, then one by scale, then the medium tile's.
+// It looks a few folders deep.
+std::wstring packageLogo(const std::wstring& dir, int size) {
     std::wstring best;
-    int bestSize = 0;
+    int bestTier = 99, bestSize = 0;
     int seen = 0;
     std::function<void(const std::wstring&, int)> walk = [&](const std::wstring& d, int depth) {
         WIN32_FIND_DATAW fd;
@@ -156,15 +159,28 @@ std::wstring unplatedLogo(const std::wstring& dir, int size) {
             }
             std::wstring low = name;
             for (auto& c : low) c = wchar_t(std::towlower(c));
-            if (low.find(L"square44x44logo") == std::wstring::npos || low.find(L"altform-unplated") == std::wstring::npos ||
-                low.size() < 4 || low.compare(low.size() - 4, 4, L".png") != 0)
-                continue;
-            size_t at = low.find(L"targetsize-");
-            if (at == std::wstring::npos) continue;
-            int n = _wtoi(low.c_str() + at + 11);
+            if (low.size() < 4 || low.compare(low.size() - 4, 4, L".png") != 0) continue;
+            // Contrast variants are for high-contrast themes.
+            if (low.find(L"contrast-") != std::wstring::npos || low.find(L"lightunplated") != std::wstring::npos) continue;
+            bool little = low.find(L"square44x44logo") != std::wstring::npos || low.find(L"applist") != std::wstring::npos;
+            bool tile = low.find(L"square150x150logo") != std::wstring::npos || low.find(L"medtile") != std::wstring::npos;
+            if (!little && !tile) continue;
+            int tier, n = 0;
+            size_t at = low.find(L"targetsize-"), sc = low.find(L"scale-");
+            if (little && at != std::wstring::npos) {
+                n = _wtoi(low.c_str() + at + 11);
+                tier = low.find(L"altform-unplated") != std::wstring::npos ? 0 : 1;
+            } else if (little) {
+                n = sc != std::wstring::npos ? 44 * _wtoi(low.c_str() + sc + 6) / 100 : 44;
+                tier = 2;
+            } else {
+                n = sc != std::wstring::npos ? 150 * _wtoi(low.c_str() + sc + 6) / 100 : 150;
+                tier = 3;
+            }
             if (n <= 0) continue;
-            bool better = best.empty() || (bestSize < size ? n > bestSize : (n >= size && n < bestSize));
-            if (better) best = d + L"\\" + name, bestSize = n;
+            bool better = tier < bestTier ||
+                          (tier == bestTier && (bestSize < size ? n > bestSize : (n >= size && n < bestSize)));
+            if (better) best = d + L"\\" + name, bestSize = n, bestTier = tier;
         } while (FindNextFileW(f, &fd));
         FindClose(f);
     };
@@ -177,7 +193,7 @@ std::wstring unplatedLogo(const std::wstring& dir, int size) {
 std::string IconFromAppID(const std::wstring& appID, int size) {
     std::wstring family = appID.substr(0, appID.find(L'!'));  // as PinFamily
     for (const auto& dir : packageDirs(family)) {
-        std::wstring logo = unplatedLogo(dir, size);
+        std::wstring logo = packageLogo(dir, size);
         int w = 0, h = 0;
         std::vector<BYTE> px;
         if (!logo.empty() && pngFile(logo, w, h, px)) return png(px, w, h);

@@ -66,6 +66,8 @@ inline constexpr const char* SpeakerMuted = "\xEE\x9D\x8F";  // U+E74F Mute
 inline constexpr const char* Dismiss = "\xEE\x9C\x91";      // U+E711 Cancel, a cross
 inline constexpr const char* Delete = "\xEE\x9D\x8D";       // U+E74D Delete, a bin
 inline constexpr const char* Gear = "\xEE\x9C\x93";         // U+E713 Setting, a cog
+inline constexpr const char* Search = "\xEE\x9C\xA1";       // U+E721 Search, a magnifier
+inline constexpr const char* Star = "\xEE\x9C\xB5";         // U+E735 FavoriteStarFill
 }  // namespace icon
 #else
 namespace icon {

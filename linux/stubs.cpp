@@ -16,6 +16,7 @@
 #include "openwindows.h"
 #include "taskbar.h"
 #include "tray.h"
+#include "startapps.h"
 #include "sysinfo.h"
 #include "upload.h"
 #include "volume.h"
@@ -44,6 +45,16 @@ size_t Games::Count() { return 0; }
 const Texture* Games::Icon(const Game&, ImageCache&) { return nullptr; }
 void Games::Start(const Game&) const {}
 void Games::run() {}
+
+StartApps::~StartApps() = default;
+void StartApps::Scan(bool) {}
+std::vector<LaunchItem> StartApps::Items() { return {}; }
+void StartApps::Seed() {}
+bool StartApps::TakeSeed(UseMap&) { return false; }
+const Texture* StartApps::Icon(const LaunchItem&, ImageCache&) { return nullptr; }
+void StartApps::Launch(const LaunchItem&, bool) {}
+void StartApps::ShowFile(const LaunchItem&) {}
+void StartApps::run() {}
 
 void Launcher::Set(const std::vector<std::string>&) {}
 const std::vector<LaunchApp>& Launcher::Installed() { return installed_; }

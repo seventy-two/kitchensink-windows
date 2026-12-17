@@ -13,6 +13,7 @@
 #include <climits>
 #endif
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -169,6 +170,15 @@ Config LoadConfig() {
         }
     c.hideTaskbar = j.value("hideTaskbar", false);
     c.taskbarAutoHide = j.value("taskbarAutoHide", false);
+    c.launcherWinKey = j.value("launcherWinKey", true);
+    c.launcherFavourites = strings(j, "launcherFavourites");
+    c.launcherFavouritesSet = j.contains("launcherFavourites");
+    c.launcherHidden = strings(j, "launcherHidden");
+    c.launcherSeeded = j.value("launcherSeeded", false);
+    if (auto it = j.find("launcherUse"); it != j.end() && it->is_object())
+        for (const auto& [key, v] : it->items())
+            if (v.is_array() && v.size() == 2 && v[0].is_number() && v[1].is_number_integer())
+                c.launcherUse[key] = Use{v[0].get<double>(), v[1].get<int64_t>()};
     if (auto it = j.find("gameNames"); it != j.end() && it->is_object())
         for (const auto& [found, v] : it->items())
             if (v.is_string()) c.gameNames[found] = v.get<std::string>();
@@ -229,7 +239,18 @@ bool SaveConfig(const Config& c) {
         {"appGroups", groups},
         {"hideTaskbar", c.hideTaskbar},
         {"taskbarAutoHide", c.taskbarAutoHide},
+        {"launcherWinKey", c.launcherWinKey},
+        {"launcherHidden", c.launcherHidden},
+        {"launcherSeeded", c.launcherSeeded},
     };
+    // Only once set, so the first launch can take them from the pins.
+    if (c.launcherFavouritesSet || !c.launcherFavourites.empty()) j["launcherFavourites"] = c.launcherFavourites;
+    nlohmann::json uses = nlohmann::json::object();
+    for (const auto& [key, u] : c.launcherUse) {
+        // Two decimals are plenty, and keep the file readable.
+        uses[key] = {std::round(u.score * 100) / 100, u.when};
+    }
+    j["launcherUse"] = uses;
     nlohmann::json news = nlohmann::json::object();
     for (const auto& [id, n] : c.news) {
         char fp[17];

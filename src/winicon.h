@@ -17,8 +17,8 @@ std::string IconFromHandle(HICON icon, int size);
 // e.g. "shell:AppsFolder\<app ID>". Needs COM on the calling thread.
 std::string IconFromShell(const std::wstring& name, int size);
 // IconFromAppID is a Store app's icon as the taskbar shows it: the
-// package's unplated logo, nearest size at or above size, else the
-// shell's (which sits on a coloured tile).
+// package's unplated logo, nearest size at or above size, else its other
+// small logos, else the shell's (which sits on a coloured tile).
 std::string IconFromAppID(const std::wstring& appID, int size);
 
 }  // namespace ks

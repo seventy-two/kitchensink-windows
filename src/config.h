@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "appindex.h"
 #include "gamescan.h"
 #include "model.h"
 #include "shell.h"
@@ -94,6 +95,17 @@ struct Config {
     // before, to put it back as it was.
     bool hideTaskbar = false;
     bool taskbarAutoHide = false;
+    // The launcher, Start's stand-in: whether the Windows key opens it;
+    // its favourites (item keys, see LaunchItem, in order; taken from
+    // "pins" the first time, launcherFavouritesSet after); items left out
+    // of it; how much each has been used, by key (launcherSeeded once
+    // Windows' own counts have been taken in).
+    bool launcherWinKey = true;
+    std::vector<std::string> launcherFavourites;
+    bool launcherFavouritesSet = false;
+    std::vector<std::string> launcherHidden;
+    UseMap launcherUse;
+    bool launcherSeeded = false;
 };
 
 // LoadConfig reads the settings, leaving defaults for anything missing.
