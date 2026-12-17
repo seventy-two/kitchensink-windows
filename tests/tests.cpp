@@ -1548,65 +1548,89 @@ static void testGames() {
 }
 
 static void testWinKey() {
+    KeyState none, lwin, ctrl, ctrlShift;
+    lwin.lwin = true;
+    ctrl.ctrl = true;
+    ctrlShift.ctrl = ctrlShift.shift = true;
     // A tap opens the launcher, its release held back behind the mask.
     {
         WinKeyTracker t;
-        KeyAction a = t.Key(vk::LWin, true);
+        KeyAction a = t.Key(vk::LWin, true, none);
         CHECK(!a.swallow && !a.open);
-        a = t.Key(vk::LWin, true);  // auto-repeat
+        a = t.Key(vk::LWin, true, lwin);  // auto-repeat
         CHECK(!a.swallow && !a.open);
-        a = t.Key(vk::LWin, false);
+        a = t.Key(vk::LWin, false, lwin);
         CHECK(a.swallow && a.maskThenRelease && a.open);
     }
     // Win+E, Win+Shift+S and Win+D are left to Windows.
     {
         WinKeyTracker t;
-        t.Key(vk::LWin, true);
-        CHECK(!t.Key('E', true).swallow);
-        CHECK(!t.Key('E', false).swallow);
-        KeyAction a = t.Key(vk::LWin, false);
+        t.Key(vk::LWin, true, none);
+        CHECK(!t.Key('E', true, lwin).swallow);
+        CHECK(!t.Key('E', false, lwin).swallow);
+        KeyAction a = t.Key(vk::LWin, false, lwin);
         CHECK(!a.swallow && !a.open);
-        // The next tap opens again.
-        t.Key(vk::RWin, true);
-        CHECK(t.Key(vk::RWin, false).open);
-        t.Key(vk::LWin, true);
-        t.Key(vk::LShift, true);
-        t.Key('S', true);
-        t.Key('S', false);
-        t.Key(vk::LShift, false);
-        CHECK(!t.Key(vk::LWin, false).open);
+        KeyState rwin;
+        rwin.rwin = true;
+        t.Key(vk::RWin, true, none);
+        CHECK(t.Key(vk::RWin, false, rwin).open);
+        t.Key(vk::LWin, true, none);
+        t.Key(0xA0, true, lwin);  // Shift
+        t.Key('S', true, lwin);
+        t.Key('S', false, lwin);
+        t.Key(0xA0, false, lwin);
+        CHECK(!t.Key(vk::LWin, false, lwin).open);
     }
     // Both Win keys: only the last release counts, as a combo.
     {
         WinKeyTracker t;
-        t.Key(vk::LWin, true);
-        t.Key(vk::RWin, true);
-        CHECK(!t.Key(vk::RWin, false).open);
-        CHECK(!t.Key(vk::LWin, false).open);
+        KeyState both;
+        both.lwin = both.rwin = true;
+        t.Key(vk::LWin, true, none);
+        t.Key(vk::RWin, true, lwin);
+        CHECK(!t.Key(vk::RWin, false, both).open);
+        CHECK(!t.Key(vk::LWin, false, lwin).open);
     }
     // A release without its press (held when the hook started) is let be.
     {
         WinKeyTracker t;
-        CHECK(!t.Key(vk::LWin, false).swallow);
+        CHECK(!t.Key(vk::LWin, false, lwin).swallow);
+    }
+    // Win+L: the releases go to the lock screen. After unlocking, a tap
+    // still opens the launcher (and Start stays shut).
+    {
+        WinKeyTracker t;
+        t.Key(vk::LWin, true, none);
+        t.Key(vk::L, true, lwin);
+        KeyAction a = t.Key(vk::LWin, true, none);
+        a = t.Key(vk::LWin, false, lwin);
+        CHECK(a.open && a.swallow);
+    }
+    // A lost release from something else (Ctrl+Alt+Del, UAC): the
+    // keyboard says Win is up, so the next tap starts clean.
+    {
+        WinKeyTracker t;
+        t.Key(vk::LWin, true, none);
+        t.Key('X', true, lwin);  // a combo, then the release went missing
+        CHECK(t.Key(vk::LWin, true, none).open == false);
+        CHECK(t.Key(vk::LWin, false, lwin).open);
     }
     // Ctrl+Esc opens it, Esc's up is held back too; Ctrl+Shift+Esc is Task
     // Manager's, and plain Esc is no one's business.
     {
         WinKeyTracker t;
-        CHECK(!t.Key(vk::Escape, true).swallow);
-        CHECK(!t.Key(vk::Escape, false).swallow);
-        t.Key(vk::LControl, true);
-        KeyAction a = t.Key(vk::Escape, true);
+        CHECK(!t.Key(vk::Escape, true, none).swallow);
+        CHECK(!t.Key(vk::Escape, false, none).swallow);
+        KeyAction a = t.Key(vk::Escape, true, ctrl);
         CHECK(a.swallow && a.open && !a.maskThenRelease);
-        a = t.Key(vk::Escape, true);  // repeat
+        a = t.Key(vk::Escape, true, ctrl);  // repeat
         CHECK(a.swallow && !a.open);
-        CHECK(t.Key(vk::Escape, false).swallow);
-        t.Key(vk::LShift, true);
-        CHECK(!t.Key(vk::Escape, true).swallow);
-        CHECK(!t.Key(vk::Escape, false).swallow);
-        t.Key(vk::LShift, false);
-        t.Key(vk::LControl, false);
-        CHECK(!t.Key(vk::Escape, true).open);
+        a = t.Key(vk::Escape, true, none);  // repeats after Ctrl's let go
+        CHECK(a.swallow && !a.open);
+        CHECK(t.Key(vk::Escape, false, none).swallow);
+        CHECK(!t.Key(vk::Escape, true, ctrlShift).swallow);
+        CHECK(!t.Key(vk::Escape, false, ctrlShift).swallow);
+        CHECK(!t.Key(vk::Escape, true, none).open);
     }
 }
 
@@ -1633,6 +1657,16 @@ static void testLaunchItems() {
     CHECK(!IsAppTarget("x", "C:\\Program Files\\Foo"));  // a folder
     CHECK(!IsAppTarget("x", "C:\\Windows\\hh.exe"));     // the help viewer, for a manual
     CHECK(IsJunkName("Python 3.10 Manuals (64-bit)"));
+    CHECK(IsJunkName("Uninstall Foo"));
+    CHECK(IsJunkName("Foo Licence"));
+    CHECK(!IsJunkName("Revo Uninstaller"));
+    CHECK(!IsJunkName("Bulk Crap Uninstaller"));
+    CHECK(!IsJunkName("Website Watcher Pro"));
+    CHECK(IsUninstaller("C:\\Program Files\\Foo\\unins000.exe", ""));
+    CHECK(IsUninstaller("C:\\Windows\\System32\\msiexec.exe", "/x {1234}"));
+    CHECK(IsUninstaller("C:\\Foo\\Update.exe", "--uninstall"));
+    CHECK(!IsUninstaller("C:\\Program Files\\Revo\\RevoUnin.exe", ""));
+    CHECK(NormalName("\xE6\x97\xA5\xE6\x9C\xAC").empty());
     // A private app's Start entry goes with it, by the exe it shares.
     {
         LaunchItem cb = item("aumid:cbwatch", "cbwatch", LaunchKind::Shell, "c:\\p\\cbwatch\\cbwatch.exe");
@@ -1680,6 +1714,28 @@ static void testLaunchItems() {
         if (it.name == "Hades") CHECK(ItemNamed(it, "aumid:hades"));
         if (it.name == "disky") CHECK(it.kind == LaunchKind::App && ItemNamed(it, "aumid:disky"));
     }
+    // Names with no letters or digits never merge.
+    {
+        auto two = MergeLaunchItems({item("aumid:x", "\xE6\x97\xA5", LaunchKind::Pin), item("aumid:y", "\xE6\x9C\xAC", LaunchKind::Shell)}, {});
+        CHECK(two.size() == 2);
+    }
+    // A pin of one app in a package doesn't take in its neighbours.
+    {
+        LaunchItem pin = item("aumid:Fam_1!App", "Calculator", LaunchKind::Pin, "", "Fam_1");
+        pin.appID = "Fam_1!App";
+        LaunchItem other = item("aumid:Fam_1!Other", "Graphing", LaunchKind::Shell, "", "Fam_1");
+        other.appID = "Fam_1!Other";
+        CHECK(MergeLaunchItems({pin, other}, {}).size() == 2);
+    }
+    // Start entries sharing an exe: those with arguments of their own don't
+    // own the program's windows.
+    {
+        LaunchItem rl = item("aumid:rl", "RuneLite", LaunchKind::Shell, "c:\\rl\\runelite.exe");
+        LaunchItem safe = item("aumid:rls", "RuneLite (safe mode)", LaunchKind::Shell, "c:\\rl\\runelite.exe");
+        safe.linkArgs = "--safe-mode";
+        auto m = MergeLaunchItems({rl, safe}, {});
+        CHECK(m.size() == 2 && m[0].ownsWindows && !m[1].ownsWindows);
+    }
     // Hidden by an alias hides the merged item.
     out = MergeLaunchItems(in, {"aumid:308046B0AF4A39CB"});
     for (const auto& it : out) CHECK(it.name != "Firefox");
@@ -1688,8 +1744,8 @@ static void testLaunchItems() {
 static void testMatchScore() {
     CHECK_EQ(MatchScore("Firefox", "firefox"), 100);
     CHECK_EQ(MatchScore("Firefox", "fi"), 80);
-    CHECK_EQ(MatchScore("Visual Studio Code", "code"), 60);
-    CHECK_EQ(MatchScore("RuneLite", "lite"), 60);
+    CHECK_EQ(MatchScore("Visual Studio Code", "code"), 78);
+    CHECK_EQ(MatchScore("RuneLite", "lite"), 78);
     CHECK_EQ(MatchScore("Visual Studio Code", "vsc"), 50);
     CHECK_EQ(MatchScore("Notepad++", "pad"), 40);
     CHECK_EQ(MatchScore("Thunderbird", "tbd"), 10);
@@ -1699,13 +1755,22 @@ static void testMatchScore() {
     std::vector<LaunchItem> items = {item("a", "File Explorer", LaunchKind::Shell), item("b", "Firefox", LaunchKind::Pin),
                                      item("c", "Command Prompt", LaunchKind::Shell, "c:\\windows\\system32\\cmd.exe"),
                                      item("d", "Fiddler", LaunchKind::Shell)};
-    std::vector<double> scores = {0.5, 3, 0, 0};
-    auto r = RankLaunchItems(items, scores, "fi");
+    items.push_back(item("e", "Git CMD", LaunchKind::Shell, "c:\\git\\git-cmd.exe"));
+    std::vector<double> bonus = {UseBonus(0.5), UseBonus(3), 0, 0, 0};
+    auto r = RankLaunchItems(items, bonus, "fi");
     CHECK(r.size() == 3 && r[0] == 1 && r[1] == 0 && r[2] == 3);
-    r = RankLaunchItems(items, scores, "cmd");
-    CHECK(r.size() == 1 && r[0] == 2);
-    r = RankLaunchItems(items, scores, "");
-    CHECK(r.size() == 4 && r[0] == 1 && r[1] == 0);
+    // "cmd" is Command Prompt's program, though its name only has the
+    // letters scattered: that beats Git CMD's word.
+    r = RankLaunchItems(items, bonus, "cmd");
+    CHECK(r.size() == 2 && r[0] == 2 && r[1] == 4);
+    r = RankLaunchItems(items, bonus, "");
+    CHECK(r.size() == 5 && r[0] == 1 && r[1] == 0);
+    // Much use passes a word's start over a name's start never used.
+    std::vector<LaunchItem> code = {item("a", "Code Writer", LaunchKind::Shell), item("b", "Visual Studio Code", LaunchKind::Shell)};
+    r = RankLaunchItems(code, {0, UseBonus(5)}, "code");
+    CHECK(r.size() == 2 && r[0] == 1);
+    CHECK(UseBonus(1000) == 20 && UseBonus(0) == 0);
+    CHECK_EQ(NormalQuery("  Fire  Fox "), std::string("fire fox"));
 }
 
 static void testUse() {
@@ -1732,14 +1797,19 @@ static void testUse() {
     // 2026-12-17 00:00 UTC as a FILETIME: (1797465600 + 11644473600) * 1e7
     uint64_t ft = (uint64_t(1797465600) + 11644473600ULL) * 10000000ULL;
     for (int i = 0; i < 8; i++) data[60 + i] = char((ft >> (8 * i)) & 0xFF);
+    data[12] = char(0x80);  // focus: 0x36EE80 ms, an hour
+    data[13] = char(0xEE);
+    data[14] = char(0x36);
     int count = 0;
-    int64_t last = 0;
-    CHECK(UserAssistRun(data, &count, &last));
+    int64_t focus = 0, last = 0;
+    CHECK(UserAssistRun(data, &count, &focus, &last));
     CHECK_EQ(count, 7);
+    CHECK_EQ(focus, int64_t(3600000));
     CHECK_EQ(last, int64_t(1797465600));
-    CHECK(!UserAssistRun(std::string(16, '\0'), &count, &last));
-    CHECK(std::fabs(SeedScore(7, last, last) - 3) < 1e-9);
-    CHECK(SeedScore(0, last, last) == 0);
+    CHECK(!UserAssistRun(std::string(16, '\0'), &count, &focus, &last));
+    CHECK(std::fabs(SeedScore(7, 0, last, last) - 3) < 1e-9);
+    CHECK(std::fabs(SeedScore(6, 3600000, last, last) - 3) < 1e-9);  // an hour in front counts as a run
+    CHECK(SeedScore(0, 0, last, last) == 0);
 }
 
 int main() {

@@ -115,6 +115,11 @@ public:
     bool WantsWinKey() const { return config_.launcherWinKey; }
     void LauncherOpened();
     bool LauncherFrame();
+    // LauncherAfterFrame does what the last frame chose (opening an app,
+    // a window, a folder), with no ImGui frame under way: 1 if it went, 0
+    // if there was nothing to do, -1 if it failed (the launcher then
+    // stays, saying so).
+    int LauncherAfterFrame();
 
 private:
     // theme is the theme in use: retro if chosen, else true black for OLED
@@ -314,8 +319,26 @@ private:
         int selected = -1;     // in the favourites, then the rows; -1 for none
         bool focus = true;     // put the cursor in the search box
         bool scroll = false;   // bring the selection into view
+        bool tab = false;      // Tab was pressed in the search box
+        bool close = false;    // done: hide the launcher after this frame
         int frames = 0;        // since it opened
     } search_;
+    std::set<std::string> launchDupes_;  // names (lower case) listed more than once
+    // The launcher's frame's open windows (in openWindows_), by program
+    // and package.
+    std::map<std::string, std::vector<uintptr_t>> winByExe_, winByFamily_;
+    std::vector<uintptr_t> explorerWins_;
+    // What to do once the frame's drawn, and what, for a message if it fails.
+    std::function<bool()> launchPending_;
+    std::string pendingName_, launchError_;
+    double launchErrorAt_ = 0;
+    int confirmPower_ = -1;  // the power entry waiting for a second Enter
+    double confirmAt_ = 0;
+    void indexWindows();
+    void toggleFavourite(const LaunchItem& it);
+    bool rowSelectable(int index, float width, float h);
+    void powerRow(int power, int index, float width);
+    void runPowerEntry(int power);
     double useChecked_ = -1e9;  // when the window in front was last counted
     std::set<std::string> usedToday_;
     int usedDay_ = 0;

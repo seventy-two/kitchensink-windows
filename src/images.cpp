@@ -65,7 +65,8 @@ void release(Texture& t) {
 
 // Thumbnails are scaled down to at most this wide when decoded.
 constexpr unsigned kMaxWidth = 480;
-constexpr size_t kMaxEntries = 200;
+// (Enough for the launcher's icons, small, as well as the thumbnails.)
+constexpr size_t kMaxEntries = 400;
 
 #ifdef _WIN32
 bool decode(IWICImagingFactory* wic, const std::string& bytes, UINT& w, UINT& h, std::vector<unsigned char>& rgba) {

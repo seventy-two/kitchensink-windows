@@ -179,6 +179,9 @@ Config LoadConfig() {
         for (const auto& [key, v] : it->items())
             if (v.is_array() && v.size() == 2 && v[0].is_number() && v[1].is_number_integer())
                 c.launcherUse[key] = Use{v[0].get<double>(), v[1].get<int64_t>()};
+    if (auto it = j.find("launcherPicks"); it != j.end() && it->is_object())
+        for (const auto& [q, v] : it->items())
+            if (v.is_string()) c.launcherPicks[q] = v.get<std::string>();
     if (auto it = j.find("gameNames"); it != j.end() && it->is_object())
         for (const auto& [found, v] : it->items())
             if (v.is_string()) c.gameNames[found] = v.get<std::string>();
@@ -251,6 +254,7 @@ bool SaveConfig(const Config& c) {
         uses[key] = {std::round(u.score * 100) / 100, u.when};
     }
     j["launcherUse"] = uses;
+    j["launcherPicks"] = c.launcherPicks;
     nlohmann::json news = nlohmann::json::object();
     for (const auto& [id, n] : c.news) {
         char fp[17];

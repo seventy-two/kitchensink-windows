@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstring>
 #include <cmath>
 #include <map>
 
@@ -64,12 +65,28 @@ bool IsAppTarget(const std::string& parsing, const std::string& target) {
 
 bool IsJunkName(const std::string& name) {
     std::string n = Lower(name);
-    static const char* junk[] = {"uninstall", "readme", "read me", "release notes", "documentation", "user guide",
-                                 "user manual", "website", "web site", "on the web", "changelog", "change log",
-                                 "licence", "license", "eula", "what's new", "visit ", "manuals", "module docs"};
-    for (const char* j : junk)
-        if (n.find(j) != std::string::npos) return true;
+    // Trailing marks and brackets ("Readme (64-bit)") don't count.
+    size_t cut = n.find(" (");
+    if (cut != std::string::npos) n.resize(cut);
+    while (!n.empty() && !isAlnum(n.back())) n.pop_back();
+    static const char* starts[] = {"uninstall", "visit ", "read me", "readme", "what's new", "release notes"};
+    static const char* ends[] = {"readme", "read me", "release notes", "documentation", "docs", "user guide",
+                                 "manual", "manuals", "website", "web site", "on the web", "homepage", "changelog",
+                                 "change log", "licence", "license", "eula", "what's new", "help file"};
+    for (const char* j : starts)
+        if (n.compare(0, std::strlen(j), j) == 0) return true;
+    for (const char* j : ends)
+        if (endsWith(n, j) && (n.size() == std::strlen(j) || !isAlnum(n[n.size() - std::strlen(j) - 1]))) return true;
     return false;
+}
+
+bool IsUninstaller(const std::string& target, const std::string& args) {
+    size_t slash = target.find_last_of("\\/");
+    std::string file = Lower(slash == std::string::npos ? target : target.substr(slash + 1));
+    if (file.compare(0, 5, "unins") == 0 || file.compare(0, 9, "uninstall") == 0) return true;
+    std::string a = Lower(args);
+    return a.find("/uninstall") != std::string::npos || a.find("--uninstall") != std::string::npos ||
+           a.find("/x ") == 0 || a.find("/x{") == 0;
 }
 
 bool IsHostExe(const std::string& exe) {
@@ -120,7 +137,8 @@ std::vector<LaunchItem> MergeLaunchItems(std::vector<LaunchItem> items, const st
         if (it.kind == LaunchKind::Shell) return;
         if (!it.exe.empty() && !IsHostExe(it.exe)) byExe.emplace(it.exe, i);
         if (!it.family.empty()) byFamily.emplace(Lower(it.family), i);
-        byName.emplace(NormalName(it.name), i);
+        std::string n = NormalName(it.name);
+        if (!n.empty()) byName.emplace(n, i);
     };
     auto lookup = [](const std::map<std::string, size_t>& m, const std::string& k) -> long {
         auto it = m.find(k);
@@ -131,14 +149,24 @@ std::vector<LaunchItem> MergeLaunchItems(std::vector<LaunchItem> items, const st
     std::map<std::string, int> shellExes;
     for (const auto& item : items)
         if (item.kind == LaunchKind::Shell && !item.exe.empty()) shellExes[item.exe]++;
+    // Of those, one with arguments of its own runs the program its own way:
+    // the program's windows aren't its.
+    for (auto& item : items)
+        if (item.kind == LaunchKind::Shell && !item.exe.empty() && shellExes[item.exe] > 1 && !item.linkArgs.empty())
+            item.ownsWindows = false;
     for (auto& item : items) {
         if (item.key.empty() || item.name.empty()) continue;
         long into = lookup(byKey, item.key);
         bool byProgram = !item.exe.empty() && !IsHostExe(item.exe) &&
                          (item.kind != LaunchKind::Shell || shellExes[item.exe] == 1);
         if (into < 0 && byProgram) into = lookup(byExe, item.exe);
-        if (into < 0 && !item.family.empty()) into = lookup(byFamily, Lower(item.family));
-        if (into < 0) into = lookup(byName, NormalName(item.name));
+        if (into < 0 && !item.family.empty()) {
+            // A package can hold several apps: only the same one, when
+            // both say which.
+            long f = lookup(byFamily, Lower(item.family));
+            if (f >= 0 && (item.appID.empty() || out[f].appID.empty() || item.appID == out[f].appID)) into = f;
+        }
+        if (into < 0 && !NormalName(item.name).empty()) into = lookup(byName, NormalName(item.name));
         // A game's own exes (its launcher, say) are the game.
         if (into < 0 && !item.exe.empty())
             for (size_t i = 0; i < out.size() && into < 0; i++)
@@ -175,6 +203,7 @@ int MatchScore(const std::string& name, const std::string& query) {
     if (q.empty()) return 1;
     if (n == q) return 100;
     if (n.compare(0, q.size(), q) == 0) return 80;
+    // (A word's start is all but as good: "code" for Visual Studio Code.)
     // Where each word starts: after a space or mark, or at a capital
     // after a small letter.
     std::vector<size_t> starts;
@@ -186,7 +215,7 @@ int MatchScore(const std::string& name, const std::string& query) {
         if (start) starts.push_back(i);
     }
     for (size_t s : starts)
-        if (n.compare(s, q.size(), q) == 0) return 60;
+        if (n.compare(s, q.size(), q) == 0) return 78;
     std::string initials;
     for (size_t s : starts) initials += n[s];
     if (q.size() >= 2 && initials.compare(0, q.size(), q) == 0) return 50;
@@ -239,13 +268,14 @@ std::string Rot13(const std::string& s) {
     return out;
 }
 
-bool UserAssistRun(const std::string& data, int* count, int64_t* lastRun) {
+bool UserAssistRun(const std::string& data, int* count, int64_t* focusMs, int64_t* lastRun) {
     if (data.size() < 68) return false;
     auto u32 = [&](size_t at) {
         return uint32_t((unsigned char)data[at]) | uint32_t((unsigned char)data[at + 1]) << 8 |
                uint32_t((unsigned char)data[at + 2]) << 16 | uint32_t((unsigned char)data[at + 3]) << 24;
     };
     *count = int(u32(4));
+    *focusMs = int64_t(u32(12));
     uint64_t ft = uint64_t(u32(60)) | uint64_t(u32(64)) << 32;
     // FILETIME counts 100 ns from 1601.
     constexpr uint64_t kEpoch = 116444736000000000ULL;
@@ -253,32 +283,44 @@ bool UserAssistRun(const std::string& data, int* count, int64_t* lastRun) {
     return true;
 }
 
-double SeedScore(int count, int64_t lastRun, int64_t now) {
-    if (count <= 0 || lastRun <= 0) return 0;
-    return Decayed(Use{std::log2(1.0 + count), lastRun}, now);
+double SeedScore(int count, int64_t focusMs, int64_t lastRun, int64_t now) {
+    if ((count <= 0 && focusMs <= 0) || lastRun <= 0) return 0;
+    double hours = double(focusMs) / 3600000.0;
+    return Decayed(Use{std::log2(1.0 + std::max(0, count) + hours), lastRun}, now);
 }
 
-std::vector<size_t> RankLaunchItems(const std::vector<LaunchItem>& items, const std::vector<double>& scores,
+double UseBonus(double score) { return score <= 0 ? 0 : std::min(20.0, 8 * std::log2(1 + score)); }
+
+std::string NormalQuery(const std::string& query) {
+    std::string q;
+    for (char c : Lower(query))
+        if (c != ' ' || (!q.empty() && q.back() != ' ')) q += c;
+    while (!q.empty() && q.back() == ' ') q.pop_back();
+    return q;
+}
+
+std::vector<size_t> RankLaunchItems(const std::vector<LaunchItem>& items, const std::vector<double>& bonus,
                                     const std::string& query) {
     std::vector<size_t> out;
     std::vector<int> match(items.size(), 0);
+    auto extra = [&](size_t i) { return i < bonus.size() ? bonus[i] : 0.0; };
     for (size_t i = 0; i < items.size(); i++) {
         int m = MatchScore(items[i].name, query);
-        if (m == 0 && !items[i].exe.empty()) {
-            // The program's own name ("cmd" for Command Prompt), a little
-            // under the same match on the name.
+        if (!items[i].exe.empty() && items[i].ownsWindows) {
+            // The program's own name ("taskmgr" for Task Manager), a little
+            // under the same match on the name; not scattered letters.
             std::string file = items[i].exe.substr(items[i].exe.find_last_of("\\/") + 1);
             if (endsWith(file, ".exe")) file.resize(file.size() - 4);
-            m = std::max(0, MatchScore(file, query) - 5);
-            if (m < 40) m = 0;  // not for scattered letters
+            int e = MatchScore(file, query) - 5;
+            if (e >= 35) m = std::max(m, e);
         }
         match[i] = m;
         if (m > 0) out.push_back(i);
     }
     std::stable_sort(out.begin(), out.end(), [&](size_t a, size_t b) {
-        if (match[a] != match[b]) return match[a] > match[b];
-        double sa = a < scores.size() ? scores[a] : 0, sb = b < scores.size() ? scores[b] : 0;
-        return sa > sb;  // items come A-Z, which the stable sort keeps
+        double ta = match[a] + extra(a), tb = match[b] + extra(b);
+        if (ta != tb) return ta > tb;
+        return extra(a) > extra(b);  // items come A-Z, which the stable sort keeps
     });
     return out;
 }

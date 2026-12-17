@@ -95,7 +95,7 @@ std::vector<LaunchItem> scanAppsFolder() {
         if (args.find(L"://") != std::wstring::npos) continue;
         if (!target.empty()) target = knownPath(target);
         std::string np = Narrow(p), nt = Narrow(target);
-        if (!IsAppTarget(np, nt) || IsJunkName(Narrow(n))) continue;
+        if (!IsAppTarget(np, nt) || IsJunkName(Narrow(n)) || IsUninstaller(nt, Narrow(args))) continue;
         // A shortcut to a folder.
         if (!target.empty()) {
             DWORD attr = GetFileAttributesW(target.c_str());
@@ -105,6 +105,7 @@ std::vector<LaunchItem> scanAppsFolder() {
         it.kind = LaunchKind::Shell;
         it.name = Narrow(n);
         it.appID = np;
+        it.linkArgs = Narrow(args);
         it.key = "aumid:" + np;
         it.open = "shell:AppsFolder\\" + np;
         bool path = p.find(L'\\') != std::wstring::npos;
@@ -116,6 +117,11 @@ std::vector<LaunchItem> scanAppsFolder() {
         if (!exe.empty()) {
             it.exe = Narrow(LowerPath(exe));
             if (!IsHostExe(it.exe)) it.aliases.push_back("exe:" + it.exe);
+            // Squirrel apps (Discord, Slack's old installer) start through
+            // their Update.exe: the app's windows are from the folder's
+            // app-<version> exes.
+            if (it.exe.size() > 11 && it.exe.compare(it.exe.size() - 11, 11, "\\update.exe") == 0)
+                it.dir = it.exe.substr(0, it.exe.size() - 11);
         }
         it.iconFrom = it.store ? "appid:" + np : it.open;
         out.push_back(std::move(it));
@@ -144,9 +150,9 @@ UseMap readUserAssist() {
             if (r == ERROR_NO_MORE_ITEMS) break;
             if (r != ERROR_SUCCESS || type != REG_BINARY) continue;
             int count = 0;
-            int64_t last = 0;
-            if (!UserAssistRun(std::string((const char*)data, dataLen), &count, &last)) continue;
-            double score = SeedScore(count, last, now);
+            int64_t focus = 0, last = 0;
+            if (!UserAssistRun(std::string((const char*)data, dataLen), &count, &focus, &last)) continue;
+            double score = SeedScore(count, focus, last, now);
             if (score < 0.01) continue;
             std::wstring n = Widen(Rot13(Narrow(name)));
             if (n.rfind(L"UEME_", 0) == 0) continue;
@@ -240,10 +246,21 @@ void StartApps::run() {
             l.unlock();
             std::vector<LaunchItem> items = scanAppsFolder();
             l.lock();
-            items_ = std::move(items);
-            generation_++;
+            // Only a real change bumps the generation (the list is merged
+            // again then, and may move under the pointer).
+            auto same = [](const std::vector<LaunchItem>& a, const std::vector<LaunchItem>& b) {
+                if (a.size() != b.size()) return false;
+                for (size_t i = 0; i < a.size(); i++)
+                    if (a[i].key != b[i].key || a[i].name != b[i].name || a[i].exe != b[i].exe) return false;
+                return true;
+            };
+            bool changed = generation_ == 0 || !same(items, items_);
+            if (changed) {
+                items_ = std::move(items);
+                generation_++;
+            }
             l.unlock();
-            if (wake_) wake_();
+            if (changed && wake_) wake_();
             l.lock();
             continue;
         }
@@ -275,8 +292,9 @@ void StartApps::run() {
     CoUninitialize();
 }
 
-void StartApps::Launch(const LaunchItem& item, bool admin) {
-    AllowSetForegroundWindow(ASFW_ANY);
+namespace {
+
+bool shellRun(const LaunchItem& item, bool admin) {
     SHELLEXECUTEINFOW sei{sizeof(sei)};
     sei.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
     sei.nShow = SW_SHOWNORMAL;
@@ -284,12 +302,29 @@ void StartApps::Launch(const LaunchItem& item, bool admin) {
     // As administrator: "runas" on the program itself, unless it's one
     // that runs others by their arguments (mmc.exe), which Start's entry
     // knows.
-    if (admin && !item.exe.empty() && !item.store && !IsHostExe(item.exe) && item.args.empty()) file = Widen(item.exe);
+    if (admin && !item.exe.empty() && !item.store && !IsHostExe(item.exe) && item.args.empty() && item.linkArgs.empty())
+        file = Widen(item.exe);
     sei.lpVerb = admin ? L"runas" : nullptr;
     sei.lpFile = file.c_str();
     sei.lpParameters = args.empty() ? nullptr : args.c_str();
     sei.lpDirectory = dir.empty() ? nullptr : dir.c_str();
-    ShellExecuteExW(&sei);
+    return ShellExecuteExW(&sei) != FALSE;
+}
+
+}  // namespace
+
+bool StartApps::Launch(const LaunchItem& item, bool admin, std::function<void(bool)> done) {
+    AllowSetForegroundWindow(ASFW_ANY);
+    if (!admin) return shellRun(item, false);
+    // As administrator, the consent prompt waits on the user: not on the
+    // dashboard's thread.
+    std::thread([item, done] {
+        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        bool ok = shellRun(item, true);
+        CoUninitialize();
+        if (done) done(ok);
+    }).detach();
+    return true;
 }
 
 void StartApps::ShowFile(const LaunchItem& item) {

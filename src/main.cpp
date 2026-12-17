@@ -44,6 +44,10 @@ UINT quitMessage = 0;  // "kitchensink-quit": quits as the tray menu's Quit does
 std::unique_ptr<ks::App> app;
 bool quitting = false;
 int framesWanted = 2;
+ImGuiContext* mainCtx = nullptr;  // the dashboard's ImGui context
+// Drawing either window: a message Windows sends while one draws (WM_SIZE,
+// a launch's activation) mustn't start another frame inside it.
+bool drawing = false;
 
 // The launcher (Start's stand-in): a window of its own, with its own swap
 // chain on the same device and its own ImGui context sharing the
@@ -58,6 +62,8 @@ UINT resizeW = 0, resizeH = 0;
 UINT openMessage = 0;  // "kitchensink-launcher": toggles it, for scripts
 UINT showMessage = 0;  // "kitchensink-launcher-peek": shows it without taking the front, for screenshots
 ks::WinKeyHook hook;
+ULONGLONG lastInput = 0;  // when it last saw a key or the mouse
+ULONGLONG shownAt = 0;
 }  // namespace launcher
 
 void createTarget() {
@@ -103,9 +109,10 @@ void destroyDevice() {
 // has changed size. Without present, it only lays out, so sizes measured
 // this frame are right in the next.
 void renderFrame(bool present) {
-    static bool rendering = false;  // WM_SIZE can arrive while drawing
-    if (rendering || !app) return;
-    rendering = true;
+    if (drawing || !app) return;
+    drawing = true;
+    ImGuiContext* was = ImGui::GetCurrentContext();
+    ImGui::SetCurrentContext(mainCtx);
     if (resizeW != 0) {
         releaseTarget();
         swapChain->ResizeBuffers(0, resizeW, resizeH, DXGI_FORMAT_UNKNOWN, 0);
@@ -138,7 +145,8 @@ void renderFrame(bool present) {
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
         swapChain->Present(1, 0);
     }
-    rendering = false;
+    ImGui::SetCurrentContext(was);
+    drawing = false;
 }
 
 void bringToFront(HWND w);
@@ -181,8 +189,10 @@ void place() {
 
 // show opens it for a new search; active takes the front so typing goes
 // to it (a peek for screenshots leaves the front where it is).
+void render(bool force = false);
+
 void show(bool active) {
-    if (!hwnd || !app) return;
+    if (!hwnd || !app || drawing) return;
     app->LauncherOpened();
     // It hid on a key going down (Esc, Enter), so it never saw it come
     // up: start clean, or that key would still be held.
@@ -193,6 +203,9 @@ void show(bool active) {
     ImGui::GetIO().ClearInputMouse();
     ImGui::SetCurrentContext(main);
     place();
+    lastInput = shownAt = GetTickCount64();
+    // Drawn before it's shown, so it doesn't open on an old frame.
+    render(true);
     if (active) {
         ShowWindow(hwnd, SW_SHOW);
         bringToFront(hwnd);
@@ -210,9 +223,17 @@ void toggle() {
     }
 }
 
-// render draws one frame in the launcher's own context.
-void render() {
-    if (!visible() || !app) return;
+// render draws one frame in the launcher's own context, then does what it
+// chose (opening an app) and hides it if it's done. It closes itself after
+// a minute untouched, or once it can't be seen (the lock screen).
+void render(bool force) {
+    if ((!force && !visible()) || !app || drawing) return;
+    ULONGLONG now = GetTickCount64();
+    if (!force && now - lastInput > 60000) {
+        hide();
+        return;
+    }
+    drawing = true;
     ImGuiContext* main = ImGui::GetCurrentContext();
     ImGui::SetCurrentContext(ctx);
     if (resizeW != 0) {
@@ -235,12 +256,18 @@ void render() {
     context->OMSetRenderTargets(1, &target, nullptr);
     context->ClearRenderTargetView(target, clear);
     ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
-    swapChain->Present(1, 0);
+    HRESULT hr = swapChain->Present(1, 0);
     ImGui::SetCurrentContext(main);
-    if (!keep) hide();
+    drawing = false;
+    if (force) return;
+    // Opened while it still has the front, so the app may take it.
+    bool failed = app->LauncherAfterFrame() < 0;
+    if ((!keep && !failed) || (hr == DXGI_STATUS_OCCLUDED && now - shownAt > 1000)) hide();
 }
 
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if ((msg >= WM_KEYFIRST && msg <= WM_KEYLAST) || (msg >= WM_MOUSEFIRST && msg <= WM_MOUSELAST))
+        lastInput = GetTickCount64();
     if (ctx && ImGui_ImplWin32_WndProcHandlerEx(h, msg, wParam, lParam, ctx->IO)) return true;
     switch (msg) {
     case WM_ACTIVATE:
@@ -443,7 +470,9 @@ LRESULT hitTest(HWND h, LPARAM lParam) {
 }
 
 LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
-    if (ImGui_ImplWin32_WndProcHandler(h, msg, wParam, lParam)) return true;
+    // The dashboard's own context, whichever is current (the launcher's,
+    // while it draws).
+    if (mainCtx && ImGui_ImplWin32_WndProcHandlerEx(h, msg, wParam, lParam, mainCtx->IO)) return true;
     if (msg == taskbarCreated && taskbarCreated) {
         addTrayIcon();  // Explorer restarted
         if (app) app->TaskbarCreated();
@@ -581,7 +610,8 @@ LRESULT CALLBACK wndProc(HWND h, UINT msg, WPARAM wParam, LPARAM lParam) {
 void bringToFront(HWND w) {
     HWND fg = GetForegroundWindow();
     DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0, me = GetCurrentThreadId();
-    bool attached = fgThread && fgThread != me && AttachThreadInput(me, fgThread, TRUE);
+    // Not to a stuck window's thread: joining its input would stall ours.
+    bool attached = fgThread && fgThread != me && !IsHungAppWindow(fg) && AttachThreadInput(me, fgThread, TRUE);
     BringWindowToTop(w);
     SetForegroundWindow(w);
     if (attached) AttachThreadInput(me, fgThread, FALSE);
@@ -639,7 +669,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR cmdLine, int) {
     }
 
     IMGUI_CHECKVERSION();
-    ImGui::CreateContext();
+    mainCtx = ImGui::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.IniFilename = nullptr;
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;

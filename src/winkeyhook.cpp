@@ -29,13 +29,27 @@ LRESULT CALLBACK hook(int code, WPARAM wParam, LPARAM lParam) {
         const auto* k = reinterpret_cast<const KBDLLHOOKSTRUCT*>(lParam);
         if (k->dwExtraInfo != kOurs) {
             bool down = wParam == WM_KEYDOWN || wParam == WM_SYSKEYDOWN;
-            KeyAction a = tracker.Key(k->vkCode, down);
+            // The keys as the keyboard has them, before this one: the
+            // tracker trusts these over what it saw, as a key's release can
+            // go missing (the secure desktop, an elevated window in front).
+            auto held = [](int v) { return (GetAsyncKeyState(v) & 0x8000) != 0; };
+            KeyState now;
+            now.lwin = held(VK_LWIN);
+            now.rwin = held(VK_RWIN);
+            now.ctrl = held(VK_CONTROL);
+            now.shift = held(VK_SHIFT);
+            now.alt = held(VK_MENU);
+            KeyAction a = tracker.Key(k->vkCode, down, now);
+            // If kitchensink's window is stuck, Start opens as usual rather
+            // than the key going nowhere.
+            if (a.open && IsHungAppWindow(target)) return CallNextHookEx(nullptr, code, wParam, lParam);
             if (a.maskThenRelease) {
                 // Windows sees Win, the mask, then Win's release: Win used
-                // with another key, so Start stays shut.
+                // with another key, so Start stays shut. If they couldn't be
+                // sent, the release goes through as it was.
                 INPUT in[3] = {key(WORD(vk::Mask), false, false), key(WORD(vk::Mask), true, false),
                                key(WORD(k->vkCode), true, true)};
-                SendInput(3, in, sizeof(INPUT));
+                if (SendInput(3, in, sizeof(INPUT)) != 3) return CallNextHookEx(nullptr, code, wParam, lParam);
             }
             if (a.open) PostMessageW(target, message, 0, 0);
             if (a.swallow) return 1;

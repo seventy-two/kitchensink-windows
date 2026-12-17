@@ -106,6 +106,9 @@ struct Config {
     std::vector<std::string> launcherHidden;
     UseMap launcherUse;
     bool launcherSeeded = false;
+    // The app last opened for each search (as NormalQuery has it), which
+    // comes first the next time.
+    std::map<std::string, std::string> launcherPicks;
 };
 
 // LoadConfig reads the settings, leaving defaults for anything missing.

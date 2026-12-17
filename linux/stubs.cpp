@@ -52,7 +52,7 @@ std::vector<LaunchItem> StartApps::Items() { return {}; }
 void StartApps::Seed() {}
 bool StartApps::TakeSeed(UseMap&) { return false; }
 const Texture* StartApps::Icon(const LaunchItem&, ImageCache&) { return nullptr; }
-void StartApps::Launch(const LaunchItem&, bool) {}
+bool StartApps::Launch(const LaunchItem&, bool, std::function<void(bool)>) { return false; }
 void StartApps::ShowFile(const LaunchItem&) {}
 void StartApps::run() {}
 

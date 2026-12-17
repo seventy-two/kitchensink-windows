@@ -40,8 +40,10 @@ public:
     bool TakeSeed(UseMap& out);
     // Icon is a Start app's icon, or null while it's being read.
     const Texture* Icon(const LaunchItem& item, ImageCache& images);
-    // Launch starts a Start app, as administrator if admin.
-    static void Launch(const LaunchItem& item, bool admin);
+    // Launch starts an item (all but games), false if Windows couldn't.
+    // As administrator it goes on a thread of its own (the consent prompt
+    // waits), returning true, and done hears how it went.
+    static bool Launch(const LaunchItem& item, bool admin, std::function<void(bool)> done = nullptr);
     // ShowFile opens the item's folder in File Explorer with it selected,
     // if it's a program on disk.
     static void ShowFile(const LaunchItem& item);

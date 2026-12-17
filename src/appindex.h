@@ -26,7 +26,8 @@ struct LaunchItem {
     std::string name;
     LaunchKind kind = LaunchKind::Shell;
     std::string open;     // what's started: a path, or shell:AppsFolder\<parsing name>
-    std::string args, workDir;
+    std::string args, workDir;  // passed when it's started
+    std::string linkArgs;       // a Start entry's shortcut's arguments (it's started by its entry)
     std::string exe;      // the program, lower case, if known
     std::string family;   // a Store app's package family
     std::string appID;    // its app user model ID (Start's parsing name), if it has one
@@ -34,6 +35,11 @@ struct LaunchItem {
     std::string iconFrom; // what its icon is taken from
     std::string source;   // for a game or an apps menu app: its name in that list
     bool store = false;   // a Store (packaged) app
+    // Whether the program's windows are this item's: not for an entry that
+    // runs a shared exe its own way (RuneLite (safe mode)), which always
+    // starts anew. A folder's (dir) windows are its own too: a game's, or
+    // an app started through its updater (Discord's Update.exe).
+    bool ownsWindows = true;
 };
 
 // Lower is s in ASCII lower case.
@@ -43,15 +49,20 @@ std::string Lower(const std::string& s);
 // folder or web link. target is the shortcut's target (may be empty),
 // parsing its parsing name in the Apps folder.
 bool IsAppTarget(const std::string& parsing, const std::string& target);
-// IsJunkName says whether a Start entry's name marks it as no app to open
-// (an uninstaller, a readme, a website link).
+// IsJunkName says whether a Start entry's name marks it as no app to open:
+// it starts "Uninstall" or "Visit", or ends in "Website", "Read me",
+// "Licence", "Release notes", "Manual" and the like.
 bool IsJunkName(const std::string& name);
+// IsUninstaller says whether a shortcut runs an uninstaller: an
+// unins*.exe or uninstall*.exe, or an /uninstall argument.
+bool IsUninstaller(const std::string& target, const std::string& args);
 // IsHostExe says whether an exe runs many entries, each by its arguments
 // (mmc.exe for the consoles, explorer.exe, rundll32.exe), so it says
 // nothing about which app an entry is.
 bool IsHostExe(const std::string& exe);
 // NormalName is a name for spotting the same app listed twice: lower case,
-// letters and digits only.
+// letters and digits only (empty for a name with none, which matches
+// nothing).
 std::string NormalName(const std::string& name);
 
 // MergeLaunchItems makes one list from items from every source: Start's
@@ -66,7 +77,7 @@ std::vector<LaunchItem> MergeLaunchItems(std::vector<LaunchItem> items, const st
 bool ItemNamed(const LaunchItem& item, const std::string& key);
 
 // MatchScore rates how well a search matches a name, 0 for not at all:
-// the whole name (100), its start (80), a word's start (60), the words'
+// the whole name (100), its start (80) or a word's (78), the words'
 // initials ("vsc" for Visual Studio Code, 50), anywhere in it (40), or its
 // letters in order (10). Case is ignored; words split at spaces, marks and
 // a capital after a small letter (RuneLite).
@@ -93,18 +104,26 @@ void PruneUses(UseMap& uses, int64_t now);
 // Rot13 decodes UserAssist's value names (letters only are turned).
 std::string Rot13(const std::string& s);
 // UserAssistRun reads a UserAssist value's data (Windows 7 and later, 72
-// bytes): how often it was run, at 4, and when last, a FILETIME at 60,
-// returned in Unix seconds (0 for never). It's false for data too short.
-bool UserAssistRun(const std::string& data, int* count, int64_t* lastRun);
+// bytes): how often it was run, at 4; how long it had the focus, in
+// milliseconds, at 12; and when last, a FILETIME at 60, returned in Unix
+// seconds (0 for never). It's false for data too short.
+bool UserAssistRun(const std::string& data, int* count, int64_t* focusMs, int64_t* lastRun);
 // SeedScore is the starting score for an app Windows saw run count times,
-// last at lastRun: a launcher launch is worth 1, so many runs count for
-// a few, faded since the last.
-double SeedScore(int count, int64_t lastRun, int64_t now);
+// in front for focusMs, last at lastRun: a launcher launch is worth 1, so
+// many runs (or hours in use) count for a few, faded since the last.
+double SeedScore(int count, int64_t focusMs, int64_t lastRun, int64_t now);
 
-// RankLaunchItems orders items for a search, best match first, then the
-// most used, then A-Z; items that don't match are dropped. With an empty
-// query, all of them by use then A-Z. scores are each item's use score.
-std::vector<size_t> RankLaunchItems(const std::vector<LaunchItem>& items, const std::vector<double>& scores,
+// UseBonus turns a use score into points added to a match (at most 20):
+// enough for a much-used app to pass a better match of one never used,
+// not enough to pass a much better one.
+double UseBonus(double score);
+// NormalQuery is a search as kept for remembering picks: lower case,
+// spaces trimmed and single.
+std::string NormalQuery(const std::string& query);
+// RankLaunchItems orders items for a search, best match (plus each item's
+// bonus) first, then the biggest bonus, then A-Z; items that don't match
+// are dropped. With an empty query, all of them by bonus then A-Z.
+std::vector<size_t> RankLaunchItems(const std::vector<LaunchItem>& items, const std::vector<double>& bonus,
                                     const std::string& query);
 
 }  // namespace ks
